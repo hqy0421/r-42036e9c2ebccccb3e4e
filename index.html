@@ -87,6 +87,36 @@
           <label>Bottom %<input type="number" id="bottom" min="0" max="50" step="any"></label>
         </div>
       </section>
+      <section class="settings" aria-labelledby="seam-heading">
+        <div class="inspector-heading">
+          <h2 id="seam-heading">Slanted seam</h2>
+          <button id="add-seam" type="button">Add seam</button>
+        </div>
+        <div id="seams" class="seam-list"></div>
+        <div id="seam-editor" class="seam-editor" hidden>
+          <div class="fields">
+            <label>Side A projector<select id="seam-a" aria-label="Projector on the arrow plus side"></select></label>
+            <label>Side B projector<select id="seam-b" aria-label="Projector on the arrow minus side"></select></label>
+          </div>
+          <label>Transition width · wall px
+            <input id="seam-width" type="number" min="0" max="1440" step="any" aria-label="Seam transition band width in wall pixels">
+          </label>
+          <div class="row seam-actions">
+            <button id="seam-draw" type="button">Draw line on wall</button>
+            <button id="seam-reverse" type="button" class="quiet">Reverse direction</button>
+            <button id="seam-delete" type="button" class="quiet">Remove</button>
+          </div>
+          <label>Endpoint
+            <select id="seam-point" aria-label="Selected seam endpoint"></select>
+          </label>
+          <div class="fields">
+            <label>Start/end X <input id="seam-x" type="number" step="any" min="0"></label>
+            <label>Start/end Y <input id="seam-y" type="number" step="any" min="0"></label>
+          </div>
+          <button id="export-pair" type="button" class="primary">Export pair PNGs</button>
+          <p class="seam-hint">One directed seam drives the combined preview, rehearsal cues and both projector PNGs. Inside the band the pair crossfades; outside it only the side projector emits. If one projector is occluded or does not cover the point, the other keeps its original edge fade. A third projector is unaffected.</p>
+        </div>
+      </section>
       <section class="settings" aria-labelledby="mask-heading">
         <div class="inspector-heading"><h2 id="mask-heading">Control points</h2><button id="add-mask">Add occlusion</button></div>
         <div class="row geometry-tools">

@@ -25,3 +25,28 @@ export async function exportDevice(project, source, device) {
   });
   download(blob, device.id + "-corrected.png");
 }
+
+// Export both devices of a seam pair. Each raster is baked by the same seam
+// resolver as the combined preview and rehearsal, so the two PNGs meet along
+// exactly the drawn slanted seam. Both blobs are encoded before any download
+// is triggered to keep the pair in one user gesture.
+export async function exportSeamPair(project, source, seam) {
+  const members = [seam.a, seam.b].map((id) => {
+    const device = project.devices.find((candidate) => candidate.id === id);
+    if (!device) throw new Error("The seam references a projector that no longer exists.");
+    return device;
+  });
+  const files = [];
+  for (const device of members) {
+    const canvas = document.createElement("canvas");
+    paint(canvas, devicePixels(project, source, device));
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((result) => {
+        if (result) resolve(result);
+        else reject(new Error("The browser could not encode the device PNG."));
+      }, "image/png");
+    });
+    files.push({ blob, name: device.id + "-seam.png" });
+  }
+  for (const file of files) download(file.blob, file.name);
+}

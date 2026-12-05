@@ -1,4 +1,5 @@
 import { inWall, isPolygon, isQuad } from "../geometry/plane.js";
+import { parseSeam } from "../geometry/seam.js";
 
 export const EDGE_NAMES = ["left", "right", "top", "bottom"];
 const dimension = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
@@ -32,6 +33,23 @@ export function validate(project) {
       require(Array.isArray(mask.points) && mask.points.length <= 32
         && [...mask.points].every((point) => inWall(point, wall)) && isPolygon(mask.points),
       "Occlusions must be simple polygons inside the wall.");
+    }
+  }
+  require(project.seams === undefined || Array.isArray(project.seams), "Slanted seams must be a list.");
+  if (Array.isArray(project.seams)) {
+    require(project.seams.length <= 8, "Use up to eight slanted seams.");
+    const seamIds = new Set();
+    const pairedDevices = new Set();
+    for (const rawSeam of project.seams) {
+      // parseSeam throws a specific message for identity, endpoints, width or
+      // pairing problems; it also accepts the canonical shape used by the UI.
+      const seam = parseSeam(rawSeam, wall, ids);
+      require(!seamIds.has(seam.id), "Invalid seam identity.");
+      seamIds.add(seam.id);
+      require(!pairedDevices.has(seam.a) && !pairedDevices.has(seam.b),
+        "Each projector can join only one slanted seam.");
+      pairedDevices.add(seam.a);
+      pairedDevices.add(seam.b);
     }
   }
   return project;

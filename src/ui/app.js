@@ -1,7 +1,8 @@
 import { createEditor, makeMask, pointList } from "../edit/session.js";
 import { demoImage, openImage } from "../media/images.js";
-import { exportDevice, saveCalibration } from "../output/download.js";
+import { exportDevice, exportSeamPair, saveCalibration } from "../output/download.js";
 import { demoProject, EDGE_NAMES, readCalibration } from "../project/project.js";
+import { seamGeometry } from "../geometry/seam.js";
 import { devicePixels, paint, wallPixels } from "../render/pixels.js";
 import { Diagnostic } from "./diagnostic.js";
 import { PatternLab } from "./patterns.js";
@@ -27,6 +28,28 @@ let maskId = null;
 let pointIndex = 0;
 let pointer = null;
 let renderFrame = 0;
+let seamId = null;
+let seamArmed = null;
+let seamPointIndex = 0;
+
+const clampNumber = (value, min, max) => Math.min(max, Math.max(min, value));
+const clampWallPoint = (point, wall) => ({
+  x: clampNumber(point.x, 0, wall.width),
+  y: clampNumber(point.y, 0, wall.height),
+});
+
+function seamRecords(project = editor.project) {
+  return Array.isArray(project.seams) ? project.seams : [];
+}
+
+function selectedSeam(project = editor.project) {
+  return seamRecords(project).find((seam) => seam.id === seamId) ?? null;
+}
+
+function deviceTone(deviceIdValue) {
+  const index = editor.project.devices.findIndex((device) => device.id === deviceIdValue);
+  return tones[(index < 0 ? 0 : index) % tones.length];
+}
 
 function selected(project = editor.project) {
   return project.devices.find((device) => device.id === deviceId);
@@ -78,6 +101,115 @@ function paintGuides() {
     }
     context.setLineDash([]);
   });
+  paintSeams();
+}
+
+const SEAM_COLOR = "#ffcf5c";
+
+function drawSeamLabel(text, x, y, color) {
+  context.font = "600 11px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineWidth = 3;
+  context.strokeStyle = "rgba(10,10,16,0.88)";
+  context.strokeText(text, x, y);
+  context.fillStyle = color;
+  context.fillText(text, x, y);
+}
+
+function paintSeams() {
+  const { width, height } = editor.project.wall;
+  for (const seam of seamRecords()) {
+    const geometry = seamGeometry(seam);
+    if (!geometry) continue;
+    const active = seam.id === seamId;
+    const armed = seamArmed === seam.id;
+    const extension = Math.hypot(width, height) + 24;
+    const bandStart = { x: seam.from.x - geometry.ux * extension, y: seam.from.y - geometry.uy * extension };
+    const bandEnd = { x: seam.to.x + geometry.ux * extension, y: seam.to.y + geometry.uy * extension };
+
+    // Transition band (a thick stroke along the infinite directed line).
+    // Only a positive width paints the band; width 0 is the hard cut.
+    if (seam.width > 0) {
+      context.lineCap = "butt";
+      context.beginPath();
+      context.moveTo(bandStart.x, bandStart.y);
+      context.lineTo(bandEnd.x, bandEnd.y);
+      context.lineWidth = seam.width;
+      context.strokeStyle = active || armed ? "rgba(255,207,92,0.19)" : "rgba(255,207,92,0.09)";
+      context.stroke();
+    }
+
+    // Band boundaries make the configured width legible.
+    if (seam.width > 0) {
+      context.setLineDash([5, 5]);
+      context.lineWidth = 1;
+      context.strokeStyle = active || armed ? "rgba(255,207,92,0.55)" : "rgba(255,207,92,0.26)";
+      for (const side of [-1, 1]) {
+        const offsetX = geometry.nx * seam.width / 2 * side;
+        const offsetY = geometry.ny * seam.width / 2 * side;
+        context.beginPath();
+        context.moveTo(bandStart.x + offsetX, bandStart.y + offsetY);
+        context.lineTo(bandEnd.x + offsetX, bandEnd.y + offsetY);
+        context.stroke();
+      }
+      context.setLineDash([]);
+    }
+
+    // Directed centre line.
+    context.beginPath();
+    context.moveTo(seam.from.x, seam.from.y);
+    context.lineTo(seam.to.x, seam.to.y);
+    context.setLineDash(active || armed ? [] : [7, 5]);
+    context.lineWidth = active || armed ? 2.1 : 1.5;
+    context.strokeStyle = SEAM_COLOR;
+    context.stroke();
+    context.setLineDash([]);
+
+    // Arrow head at the `to` endpoint marks the direction.
+    const arrowSize = active || armed ? 12 : 10;
+    const tip = seam.to;
+    const arrowBase = { x: tip.x - geometry.ux * arrowSize, y: tip.y - geometry.uy * arrowSize };
+    context.beginPath();
+    context.moveTo(tip.x, tip.y);
+    context.lineTo(arrowBase.x + geometry.nx * arrowSize * 0.62, arrowBase.y + geometry.ny * arrowSize * 0.62);
+    context.lineTo(arrowBase.x - geometry.nx * arrowSize * 0.62, arrowBase.y - geometry.ny * arrowSize * 0.62);
+    context.closePath();
+    context.fillStyle = SEAM_COLOR;
+    context.fill();
+
+    // Device names on their owning sides (a = +normal side, b = -normal side).
+    const midpoint = { x: (seam.from.x + seam.to.x) / 2, y: (seam.from.y + seam.to.y) / 2 };
+    const labelOffset = seam.width / 2 + 16;
+    const sideA = { x: midpoint.x + geometry.nx * labelOffset, y: midpoint.y + geometry.ny * labelOffset };
+    const sideB = { x: midpoint.x - geometry.nx * labelOffset, y: midpoint.y - geometry.ny * labelOffset };
+    const nameOf = (id) => editor.project.devices.find((device) => device.id === id)?.name ?? id;
+    if (sideA.x > 30 && sideA.x < width - 30 && sideA.y > 12 && sideA.y < height - 12) {
+      drawSeamLabel(nameOf(seam.a), sideA.x, sideA.y, deviceTone(seam.a));
+    }
+    if (sideB.x > 30 && sideB.x < width - 30 && sideB.y > 12 && sideB.y < height - 12) {
+      drawSeamLabel(nameOf(seam.b), sideB.x, sideB.y, deviceTone(seam.b));
+    }
+
+    if (!active) continue;
+    for (const [point, radius] of [[seam.from, 4.6], [seam.to, 5.4]]) {
+      context.beginPath();
+      context.arc(point.x, point.y, radius, 0, 2 * Math.PI);
+      context.fillStyle = SEAM_COLOR;
+      context.fill();
+      context.strokeStyle = "#111118";
+      context.lineWidth = 1.4;
+      context.stroke();
+    }
+    // Midpoint handle translates the whole line.
+    context.beginPath();
+    context.arc(midpoint.x, midpoint.y, 4, 0, 2 * Math.PI);
+    context.fillStyle = "#1d1d26";
+    context.fill();
+    context.strokeStyle = SEAM_COLOR;
+    context.lineWidth = 1.6;
+    context.stroke();
+  }
 }
 
 function schedulePaint() {
@@ -143,6 +275,7 @@ function refresh() {
   byId("remove-device").disabled = project.devices.length <= 1;
   byId("add-mask").disabled = device.masks.length >= 16;
   byId("remove-mask").disabled = !maskId;
+  refreshSeamPanel();
   schedulePaint();
 }
 
@@ -158,6 +291,104 @@ function change(update) {
     refresh();
     return false;
   }
+}
+
+function refreshSeamPanel() {
+  const project = editor.project;
+  if (seamId && !seamRecords(project).some((seam) => seam.id === seamId)) {
+    seamId = null;
+    seamArmed = null;
+    seamPointIndex = 0;
+  }
+  const records = seamRecords(project);
+  const nameOf = (id) => project.devices.find((device) => device.id === id)?.name ?? id;
+  byId("seams").replaceChildren(...records.map((seam, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "seam-row";
+    button.setAttribute("aria-pressed", seam.id === seamId);
+    const title = document.createElement("strong");
+    title.textContent = seam.name?.trim() || "Seam " + (index + 1);
+    const meta = document.createElement("span");
+    meta.textContent = nameOf(seam.a) + " ↔ " + nameOf(seam.b)
+      + " · " + (Number.isFinite(seam.width) ? seam.width : 0) + " px band";
+    button.append(title, meta);
+    button.addEventListener("click", () => {
+      abortDrag();
+      seamId = seam.id;
+      seamArmed = null;
+      seamPointIndex = 0;
+      refresh();
+    });
+    return button;
+  }));
+
+  const paired = new Set(records.flatMap((seam) => [seam.a, seam.b]));
+  const freeDevices = project.devices.filter((device) => !paired.has(device.id));
+  const addButton = byId("add-seam");
+  addButton.disabled = project.devices.length < 2 || freeDevices.length < 2 || records.length >= 8;
+  addButton.title = addButton.disabled
+    ? "A seam needs two projectors that are not already paired."
+    : "Add a directed slanted seam between two projectors.";
+
+  const seam = selectedSeam();
+  byId("seam-editor").hidden = !seam;
+  if (!seam) return;
+
+  const deviceEntries = project.devices.map((device) =>
+    [device.id, device.name + (device.enabled ? "" : " (disabled)")]);
+  options(byId("seam-a"), deviceEntries, seam.a);
+  options(byId("seam-b"), deviceEntries, seam.b);
+  const widthInput = byId("seam-width");
+  widthInput.max = String(Math.max(project.wall.width, project.wall.height));
+  if (document.activeElement !== widthInput) widthInput.value = String(seam.width);
+  options(byId("seam-point"), [["0", "Start · arrow tail"], ["1", "End · arrow head"]],
+    String(seamPointIndex));
+  const endpoint = seamPointIndex === 0 ? seam.from : seam.to;
+  const xInput = byId("seam-x");
+  const yInput = byId("seam-y");
+  if (document.activeElement !== xInput) xInput.value = String(+endpoint.x.toFixed(3));
+  if (document.activeElement !== yInput) yInput.value = String(+endpoint.y.toFixed(3));
+  const drawButton = byId("seam-draw");
+  drawButton.textContent = seamArmed === seam.id ? "Drag on the wall now…" : "Draw line on wall";
+  drawButton.setAttribute("aria-pressed", String(seamArmed === seam.id));
+}
+
+function addSeam() {
+  const project = editor.project;
+  const paired = new Set(seamRecords(project).flatMap((seam) => [seam.a, seam.b]));
+  const pair = project.devices.filter((device) => !paired.has(device.id));
+  if (pair.length < 2) {
+    notify("A seam needs two projectors that are not already paired.", true);
+    return;
+  }
+  const [a, b] = pair;
+  const centerOf = (device) => device.quad.reduce((sum, point) => ({
+    x: sum.x + point.x / 4, y: sum.y + point.y / 4,
+  }), { x: 0, y: 0 });
+  const centerA = centerOf(a);
+  const centerB = centerOf(b);
+  const midpoint = { x: (centerA.x + centerB.x) / 2, y: (centerA.y + centerB.y) / 2 };
+  const span = Math.min(project.wall.width, project.wall.height);
+  const id = "seam-" + crypto.randomUUID().slice(0, 12);
+  const seam = {
+    id,
+    name: "Seam " + (seamRecords(project).length + 1),
+    a: a.id,
+    b: b.id,
+    width: Math.round(clampNumber(span * 0.06, 8, 60) * 10) / 10,
+    from: clampWallPoint({ x: midpoint.x - span * 0.1, y: midpoint.y - span * 0.3 }, project.wall),
+    to: clampWallPoint({ x: midpoint.x + span * 0.1, y: midpoint.y + span * 0.3 }, project.wall),
+  };
+  if (!change((candidate) => {
+    if (!Array.isArray(candidate.seams)) candidate.seams = [];
+    candidate.seams.push(seam);
+  })) return;
+  seamId = id;
+  seamArmed = id;
+  seamPointIndex = 0;
+  refresh();
+  notify("Seam added. Drag on the wall along the slanted beam to set its direction.");
 }
 
 function pointerPoint(event) {
@@ -177,18 +408,81 @@ function abortDrag(repaint = true) {
   if (repaint) refresh();
 }
 
+function cssDistance(a, b, rect) {
+  return Math.hypot((a.x - b.x) * rect.width / guides.width,
+    (a.y - b.y) * rect.height / guides.height);
+}
+
+function pointSegmentDistance(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared ? clampNumber(((px - ax) * dx + (py - ay) * dy) / lengthSquared, 0, 1) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// Hit test for the selected seam's endpoint handles and its body (whole-line
+// drag). Distances are measured in CSS pixels so the touch threshold stays
+// constant while the canvas is scaled.
+function seamPointerHit(seam, point, rect) {
+  const scaleX = rect.width / guides.width;
+  const scaleY = rect.height / guides.height;
+  const fromDistance = Math.hypot((point.x - seam.from.x) * scaleX, (point.y - seam.from.y) * scaleY);
+  const toDistance = Math.hypot((point.x - seam.to.x) * scaleX, (point.y - seam.to.y) * scaleY);
+  if (Math.min(fromDistance, toDistance) <= 14) {
+    return { kind: fromDistance <= toDistance ? "from" : "to" };
+  }
+  const bodyDistance = pointSegmentDistance(
+    point.x * scaleX, point.y * scaleY,
+    seam.from.x * scaleX, seam.from.y * scaleY,
+    seam.to.x * scaleX, seam.to.y * scaleY);
+  if (bodyDistance <= 9) return { kind: "body" };
+  return null;
+}
+
 guides.addEventListener("pointerdown", (event) => {
   if (pointer || event.button !== 0 || !byId("show-guides").checked) return;
   const start = pointerPoint(event);
-  const points = pointList(editor.project, deviceId, maskId);
   const rect = guides.getBoundingClientRect();
-  const distances = points.map(({ x, y }) => Math.hypot((start.x - x) * rect.width / guides.width,
-    (start.y - y) * rect.height / guides.height));
+
+  // Armed "Draw line on wall" gesture replaces the seam endpoints.
+  if (seamArmed && seamArmed === seamId && selectedSeam()) {
+    editor.begin();
+    pointer = { kind: "seam-draw", id: event.pointerId, start, moved: false, seamId };
+    guides.setPointerCapture(event.pointerId);
+    notify("Drawing the seam along the beam… release to place it.");
+    return;
+  }
+
+  // Seam handles take priority over projector corners while a seam is selected.
+  const seam = selectedSeam();
+  if (seam) {
+    const hit = seamPointerHit(seam, start, rect);
+    if (hit) {
+      editor.begin();
+      pointer = {
+        kind: "seam-" + hit.kind,
+        id: event.pointerId,
+        start,
+        moved: false,
+        seamId: seam.id,
+        handle: hit.kind === "body" ? "body" : hit.kind,
+        origin: { from: { ...seam.from }, to: { ...seam.to } },
+      };
+      guides.setPointerCapture(event.pointerId);
+      notify();
+      refresh();
+      return;
+    }
+  }
+
+  const points = pointList(editor.project, deviceId, maskId);
+  const distances = points.map((point) => cssDistance(start, point, rect));
   const nearest = Math.min(...distances);
   if (nearest > 14) return;
   pointIndex = distances.indexOf(nearest);
   editor.begin();
-  pointer = { id: event.pointerId, start, origin: points[pointIndex], moved: false };
+  pointer = { kind: "point", id: event.pointerId, start, origin: points[pointIndex], moved: false };
   guides.setPointerCapture(event.pointerId);
   notify();
   refresh();
@@ -196,14 +490,35 @@ guides.addEventListener("pointerdown", (event) => {
 
 function proposePointer(event) {
   const p = pointerPoint(event);
-  const { origin, start } = pointer;
+  const { start } = pointer;
   const dx = p.x - start.x;
   const dy = p.y - start.y;
   if (!pointer.moved && dx === 0 && dy === 0) return;
   pointer.moved = true;
-  const error = editor.propose((project) => {
-    pointList(project, deviceId, maskId)[pointIndex] = { x: origin.x + dx, y: origin.y + dy };
-  });
+  let error;
+  if (pointer.kind === "seam-draw") {
+    error = editor.propose((project) => {
+      const seam = seamRecords(project).find((item) => item.id === pointer.seamId);
+      if (!seam) throw new Error("The seam no longer exists.");
+      seam.from = clampWallPoint(start, project.wall);
+      seam.to = clampWallPoint(p, project.wall);
+    });
+  } else if (pointer.kind === "seam-from" || pointer.kind === "seam-to") {
+    error = editor.propose((project) => {
+      const seam = seamRecords(project).find((item) => item.id === pointer.seamId);
+      seam[pointer.handle] = { x: pointer.origin[pointer.handle].x + dx, y: pointer.origin[pointer.handle].y + dy };
+    });
+  } else if (pointer.kind === "seam-body") {
+    error = editor.propose((project) => {
+      const seam = seamRecords(project).find((item) => item.id === pointer.seamId);
+      seam.from = { x: pointer.origin.from.x + dx, y: pointer.origin.from.y + dy };
+      seam.to = { x: pointer.origin.to.x + dx, y: pointer.origin.to.y + dy };
+    });
+  } else {
+    error = editor.propose((project) => {
+      pointList(project, deviceId, maskId)[pointIndex] = { x: pointer.origin.x + dx, y: pointer.origin.y + dy };
+    });
+  }
   notify(error?.message, Boolean(error));
   schedulePaint();
 }
@@ -214,7 +529,9 @@ guides.addEventListener("pointermove", (event) => {
 guides.addEventListener("pointerup", (event) => {
   if (pointer?.id !== event.pointerId) return;
   proposePointer(event);
+  const kind = pointer.kind;
   pointer = null;
+  if (kind === "seam-draw") seamArmed = null;
   try {
     editor.commit();
   } catch (error) {
@@ -300,8 +617,89 @@ byId("add-device").addEventListener("click", () => {
   }
 });
 byId("remove-device").addEventListener("click", () => {
-  change((project) => { project.devices = project.devices.filter((device) => device.id !== deviceId); });
+  const removedId = deviceId;
+  const ok = change((project) => {
+    project.devices = project.devices.filter((device) => device.id !== removedId);
+    if (Array.isArray(project.seams)) {
+      project.seams = project.seams.filter((seam) => seam.a !== removedId && seam.b !== removedId);
+    }
+  });
+  if (ok && seamId && !selectedSeam()) {
+    seamId = null;
+    seamArmed = null;
+    seamPointIndex = 0;
+    refresh();
+  }
 });
+
+byId("add-seam").addEventListener("click", addSeam);
+byId("seam-a").addEventListener("change", (event) => {
+  const value = event.target.value;
+  change((project) => { selectedSeam(project).a = value; });
+});
+byId("seam-b").addEventListener("change", (event) => {
+  const value = event.target.value;
+  change((project) => { selectedSeam(project).b = value; });
+});
+byId("seam-width").addEventListener("change", (event) => {
+  const value = event.target.valueAsNumber;
+  change((project) => { selectedSeam(project).width = value; });
+});
+byId("seam-point").addEventListener("change", (event) => {
+  seamPointIndex = Number(event.target.value);
+  refreshSeamPanel();
+  schedulePaint();
+});
+for (const axis of ["x", "y"]) {
+  byId("seam-" + axis).addEventListener("change", (event) => {
+    const value = event.target.valueAsNumber;
+    change((project) => {
+      const seam = selectedSeam(project);
+      const endpoint = seamPointIndex === 0 ? seam.from : seam.to;
+      endpoint[axis] = value;
+    });
+  });
+}
+byId("seam-draw").addEventListener("click", () => {
+  if (!selectedSeam()) return;
+  abortDrag();
+  seamArmed = seamId;
+  refreshSeamPanel();
+  notify("Drag on the wall from the seam tail to its head along the slanted beam.");
+});
+byId("seam-reverse").addEventListener("click", () => {
+  change((project) => {
+    const seam = selectedSeam(project);
+    [seam.from, seam.to] = [seam.to, seam.from];
+  });
+});
+byId("seam-delete").addEventListener("click", () => {
+  const removedId = seamId;
+  if (!change((project) => {
+    project.seams = seamRecords(project).filter((seam) => seam.id !== removedId);
+  })) return;
+  seamId = null;
+  seamArmed = null;
+  seamPointIndex = 0;
+  refresh();
+  notify("Seam removed; the pair returns to the original edge blends.");
+});
+byId("export-pair").addEventListener("click", async () => {
+  const seam = selectedSeam();
+  if (!seam) return;
+  abortDrag();
+  const button = byId("export-pair");
+  button.disabled = true;
+  try {
+    await exportSeamPair(editor.project, source, seam);
+    notify("Both seam-corrected projector PNGs downloaded.");
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 for (const action of ["undo", "redo"]) {
   byId(action).addEventListener("click", () => { editor[action](); notify(); refresh(); });
 }
@@ -346,6 +744,9 @@ byId("open").addEventListener("change", async (event) => {
     deviceId = editor.project.devices[0].id;
     maskId = null;
     pointIndex = 0;
+    seamId = null;
+    seamArmed = null;
+    seamPointIndex = 0;
     notify("Calibration opened.");
     refresh();
   } catch (error) {
